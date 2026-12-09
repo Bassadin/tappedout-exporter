@@ -1,6 +1,5 @@
-import { DOMParser } from "jsr:@b-fuze/deno-dom@0.1.56";
-import { type Card, type Config, type DeckMetadata, EXPECTED_COLUMNS } from "./types.ts";
-import { parseCsv, recordsFromCsv } from "./csv.ts";
+import { stringify } from "jsr:@std/csv@1.0.6/stringify";
+import { type Card, type Config, EXPECTED_COLUMNS } from "./types.ts";
 
 const TAPPEDOUT_HOST = "tappedout.net";
 const DECK_PATH = /^\/mtg-decks\/([^/]+)\/?$/;
@@ -32,6 +31,9 @@ export class RequestPacer {
     }
 }
 
+/** An HTTP error that retrying will not fix (any 4xx except 429). */
+class PermanentHttpError extends Error {}
+
 export function assertTappedOutUrl(input: string): URL {
     const url = new URL(input);
     if (url.protocol !== "https:" || url.hostname !== TAPPEDOUT_HOST) {
@@ -57,12 +59,13 @@ export function deckSlug(input: string): string {
     return match[1];
 }
 
-export function csvUrl(input: string): string {
-    const url = new URL(normalizeDeckUrl(input));
-    url.searchParams.set("fmt", "csv");
-    // TappedOut's own UI supplies this cache-buster. It prevents stale CDN exports.
-    url.searchParams.set("cb", Date.now().toString());
-    return url.toString();
+/**
+ * TappedOut's own JSON endpoint for a deck's card list. Unlike the deck page and its
+ * `?fmt=csv` export, it is not behind Cloudflare's bot challenge. It has no proxy or
+ * altered-art state, though.
+ */
+export function boardUrl(input: string): string {
+    return `https://${TAPPEDOUT_HOST}/api/collection:deck/${deckSlug(input)}/board/`;
 }
 
 export function extractDeckUrls(html: string): string[] {
@@ -81,55 +84,76 @@ export function extractDeckUrls(html: string): string[] {
     return [...urls].sort();
 }
 
-export function parseDeckCsv(csv: string): Card[] {
-    if (/^\s*<!doctype html/i.test(csv) || /^\s*<html/i.test(csv)) {
-        throw new Error("TappedOut returned HTML instead of CSV");
+/** One card row as returned by `/api/collection:deck/<slug>/board/`. */
+export type BoardEntry = Record<string, unknown>;
+
+/**
+ * Turn one board API entry into a card. Proxy and altered-art state are not in the
+ * API, so they are `null` (unknown) rather than `false`.
+ */
+export function cardFromBoardEntry(entry: BoardEntry, index: number): Card {
+    const name = entry.name;
+    const board = entry.b;
+    const quantity = entry.qty;
+    if (typeof name !== "string" || name === "") {
+        throw new Error(`Board entry ${index + 1} has no card name`);
+    }
+    if (typeof board !== "string" || board === "") {
+        throw new Error(`Board entry ${index + 1} (${name}) has no board`);
+    }
+    if (typeof quantity !== "number" || !Number.isInteger(quantity) || quantity < 1) {
+        throw new Error(`Board entry ${index + 1} (${name}) has an invalid quantity: ${quantity}`);
     }
 
-    const header = parseCsv(csv)[0] ?? [];
-    const missing = EXPECTED_COLUMNS.filter((column) => !header.includes(column));
-    if (missing.length > 0) {
-        throw new Error(`TappedOut CSV is missing expected columns: ${missing.join(", ")}`);
+    const text = (value: unknown): string | null =>
+        typeof value === "string" && value !== "" ? value : null;
+    const alteration = typeof entry.alteration === "string" ? entry.alteration : "";
+
+    // Keep everything TappedOut sent except the per-card list of every printing, which
+    // makes up most of the ~2 MB per deck, and market prices, which change daily and
+    // would make every deck look changed on every run.
+    const raw: Record<string, string> = {};
+    for (const [key, value] of Object.entries(entry)) {
+        if (key === "printings" || /price|_tix$/.test(key) || value === undefined) continue;
+        raw[key] = typeof value === "string" ? value : JSON.stringify(value);
     }
 
-    return recordsFromCsv(csv).map((raw, index): Card => {
-        const quantity = Number(raw.Qty);
-        if (!Number.isInteger(quantity) || quantity < 1) {
-            throw new Error(`Invalid quantity on CSV row ${index + 2}: ${raw.Qty}`);
-        }
-        const truthy = (value: string): boolean => value.trim().toLowerCase() === "true";
-        const optional = (value: string): string | null => value === "" ? null : value;
-
-        return {
-            board: raw.Board,
-            quantity,
-            name: raw.Name,
-            printing: optional(raw.Printing),
-            foil: truthy(raw.Foil),
-            alter: truthy(raw.Alter),
-            signed: truthy(raw.Signed),
-            condition: optional(raw.Condition),
-            language: optional(raw.Language),
-            commander: truthy(raw.Commander),
-            proxy: truthy(raw.Proxy),
-            raw,
-        };
-    });
+    return {
+        board,
+        quantity,
+        name,
+        // `tla` is always filled (TappedOut's default printing); `fixed_tla` marks a
+        // printing the deck owner picked, which is what the CSV export's column held.
+        printing: entry.fixed_tla === true ? text(entry.tla) : null,
+        foil: alteration.includes("f"),
+        alter: null,
+        signed: entry.signed === true,
+        condition: null,
+        language: text(entry.language),
+        commander: entry.cmdr === true,
+        proxy: null,
+        raw,
+    };
 }
 
-export function extractDeckMetadata(html: string): DeckMetadata {
-    const document = new DOMParser().parseFromString(html, "text/html");
-    const contentOf = (selector: string): string | null => {
-        const value = document?.querySelector(selector)?.getAttribute("content")?.trim();
-        return value || null;
-    };
-
-    const title = contentOf('meta[property="og:title"]')?.replace(/^MTG Deck:\s*/i, "") ?? null;
-    return {
-        title,
-        description: contentOf('meta[property="og:description"]'),
-        commanderNames: [],
-    };
+/** Write cards in the column layout of TappedOut's own CSV export. */
+export function cardsToCsv(cards: Card[]): string {
+    const flag = (value: boolean | null): string => value ? "True" : "";
+    const rows = cards.map((card): Record<string, string> => ({
+        Board: card.board,
+        Qty: card.quantity.toString(),
+        Name: card.name,
+        Printing: card.printing ?? "",
+        Foil: flag(card.foil),
+        Alter: flag(card.alter),
+        Signed: flag(card.signed),
+        Condition: card.condition ?? "",
+        Language: card.language ?? "",
+        Commander: flag(card.commander),
+        Proxy: flag(card.proxy),
+    }));
+    // The old exporter stored TappedOut's CSV with LF line endings; keep files comparable.
+    return stringify(rows, { columns: [...EXPECTED_COLUMNS] }).replaceAll("\r\n", "\n");
 }
 
 export function extractFolderId(html: string): number {
@@ -143,6 +167,7 @@ export function extractFolderId(html: string): number {
 
 interface FolderDeck {
     url: string;
+    name?: string;
 }
 
 interface FolderDetailResponse {
@@ -155,6 +180,17 @@ interface FolderDetailResponse {
 interface FolderPageResponse {
     results?: FolderDeck[];
     nextDecksIndex?: number;
+}
+
+interface BoardResponse {
+    results?: BoardEntry[];
+    next?: string | null;
+}
+
+/** A deck found in a folder, with the name the folder lists for it. */
+export interface FolderEntry {
+    url: string;
+    title: string | null;
 }
 
 function parseJson<T>(source: string, label: string): T {
@@ -198,10 +234,12 @@ export class TappedOutClient {
                 const body = await response.text();
 
                 if (response.ok) return body;
-                lastError = new Error(
-                    `TappedOut returned ${response.status} ${response.statusText} for ${target}`,
-                );
-                if (response.status < 500 && response.status !== 429) throw lastError;
+                const message = `TappedOut returned ${response.status} ${response.statusText} ` +
+                    `for ${target}`;
+                if (response.status < 500 && response.status !== 429) {
+                    throw new PermanentHttpError(message);
+                }
+                lastError = new Error(message);
 
                 const retryAfterHeader = response.headers.get("retry-after");
                 const retryAfter = retryAfterHeader === null
@@ -218,6 +256,7 @@ export class TappedOutClient {
                     await sleep(backoff);
                 }
             } catch (error) {
+                if (error instanceof PermanentHttpError) throw error;
                 lastError = error;
                 if (attempt < this.config.maxRetries) {
                     const backoff = 2 ** attempt * 1000;
@@ -235,7 +274,7 @@ export class TappedOutClient {
         throw lastError instanceof Error ? lastError : new Error(String(lastError));
     }
 
-    async discoverDecks(folderUrl: string): Promise<string[]> {
+    async discoverDecks(folderUrl: string): Promise<FolderEntry[]> {
         const first = assertTappedOutUrl(folderUrl);
         if (!first.pathname.startsWith("/mtg-deck-folders/")) {
             throw new Error(`Not a TappedOut deck folder URL: ${folderUrl}`);
@@ -252,12 +291,16 @@ export class TappedOutClient {
             throw new Error("TappedOut's folder detail response did not contain a deck list");
         }
 
-        const decks = new Set<string>();
-        for (const deck of detail.folder.decks) {
-            if (typeof deck.url === "string") {
-                decks.add(normalizeDeckUrl(new URL(deck.url, first).toString()));
-            }
-        }
+        const decks = new Map<string, string | null>();
+        const add = (deck: FolderDeck) => {
+            if (typeof deck.url !== "string") return;
+            const url = normalizeDeckUrl(new URL(deck.url, first).toString());
+            const title = typeof deck.name === "string" && deck.name.trim() !== ""
+                ? deck.name.trim()
+                : null;
+            decks.set(url, title ?? decks.get(url) ?? null);
+        };
+        detail.folder.decks.forEach(add);
 
         let nextIndex = detail.folder.nextDecksIndex ?? -1;
         let pages = 0;
@@ -275,11 +318,7 @@ export class TappedOutClient {
             if (!Array.isArray(page.results) || typeof page.nextDecksIndex !== "number") {
                 throw new Error("TappedOut's folder page response had an unexpected shape");
             }
-            for (const deck of page.results) {
-                if (typeof deck.url === "string") {
-                    decks.add(normalizeDeckUrl(new URL(deck.url, first).toString()));
-                }
-            }
+            page.results.forEach(add);
             if (page.nextDecksIndex === nextIndex && page.nextDecksIndex >= 0) {
                 throw new Error("TappedOut's folder pagination did not advance");
             }
@@ -291,30 +330,43 @@ export class TappedOutClient {
                 "No decks found in the folder. If it is private, set TAPPEDOUT_COOKIE to your browser Cookie header.",
             );
         }
-        return [...decks].sort();
+        return [...decks.entries()]
+            .map(([url, title]) => ({ url, title }))
+            .sort((a, b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0);
     }
 
     async downloadDeck(
         deckUrl: string,
-    ): Promise<{ csv: string; cards: Card[]; csvUrl: string; metadata: DeckMetadata }> {
-        const pageUrl = normalizeDeckUrl(deckUrl);
-        const exportUrl = csvUrl(deckUrl);
-        const pageMetadata = extractDeckMetadata(await this.#fetch(pageUrl, "text/html"));
-        const csv = (await this.#fetch(exportUrl, "text/csv,text/plain;q=0.9,*/*;q=0.1"))
-            .replaceAll("\r\n", "\n");
+    ): Promise<{ csv: string; cards: Card[]; dataUrl: string }> {
+        const dataUrl = boardUrl(deckUrl);
+        const entries: BoardEntry[] = [];
+        let next: string | null = dataUrl;
+        let pages = 0;
+        while (next !== null) {
+            if (pages++ >= 50) {
+                throw new Error(`Board API pagination exceeded the 50-page limit for ${deckUrl}`);
+            }
+            const page: BoardResponse = parseJson<BoardResponse>(
+                await this.#fetch(next, "application/json"),
+                `deck board ${deckUrl}`,
+            );
+            if (!Array.isArray(page.results)) {
+                throw new Error(`TappedOut's board response for ${deckUrl} had no card list`);
+            }
+            entries.push(...page.results);
+            next = typeof page.next === "string" && page.next !== ""
+                ? new URL(page.next, dataUrl).toString()
+                : null;
+        }
+
+        if (entries.length === 0) {
+            throw new Error(`TappedOut returned an empty card list for ${deckUrl}`);
+        }
         try {
-            const cards = parseDeckCsv(csv);
-            return {
-                csv,
-                cards,
-                csvUrl: exportUrl,
-                metadata: {
-                    ...pageMetadata,
-                    commanderNames: cards.filter((card) => card.commander).map((card) => card.name),
-                },
-            };
+            const cards = entries.map(cardFromBoardEntry);
+            return { csv: cardsToCsv(cards), cards, dataUrl };
         } catch (error) {
-            throw new Error(`Invalid export for ${deckUrl}: ${error}`, { cause: error });
+            throw new Error(`Invalid board data for ${deckUrl}: ${error}`, { cause: error });
         }
     }
 }

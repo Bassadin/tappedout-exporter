@@ -1,15 +1,19 @@
 # TappedOut Exporter
 
-Back up every Magic: The Gathering deck in a TappedOut folder on a cron schedule. The exporter
-stores both TappedOut's original CSV and normalized JSON. Unlike the plain-text export, CSV
-preserves:
+Back up every Magic: The Gathering deck in a TappedOut folder on a cron schedule. The exporter reads
+TappedOut's deck API and stores each deck as CSV (in the layout of TappedOut's own CSV export) and
+normalized JSON, with:
 
 - board and quantity
-- card name and printing
-- foil, proxy, altered, and signed state
-- condition and language
+- card name and the printing you picked
+- foil and signed state
+- language
 - commander state
-- any additional columns TappedOut adds in the future (under `raw`)
+- the other card fields TappedOut sends (under `raw`)
+
+**Not included: proxy and altered-art state, and condition.** TappedOut's deck pages and their CSV
+export (`?fmt=csv`) are behind a Cloudflare bot challenge since 2026, and the deck API has no such
+fields. Those columns stay empty in `deck.csv` and are `null` in `deck.json`.
 
 The tool never deletes an old deck directory. If a deck disappears from the folder, its last backup
 remains on disk.
@@ -118,11 +122,15 @@ deno task --env-file=.env start
 
 ## Backup format and change behavior
 
-The source endpoint is `?fmt=csv`, with a cache-buster matching TappedOut's own download UI.
-`deck.csv` is the lossless source export. `deck.json` provides typed booleans and quantities while
-retaining every original field in `raw`, plus the deck page's `metadata.title` and
-`metadata.description` fields. `metadata.commanderNames` summarizes cards whose TappedOut CSV marks
-them as commanders, including multiple commanders when present.
+The source endpoint is `/api/collection:deck/<slug>/board/` (paginated through `next`). `deck.csv`
+is written in TappedOut's CSV export layout. `deck.json` (schema version 2) provides typed booleans
+and quantities, `raw` with the card's API fields (without its list of all printings and without
+daily-changing market prices), and `metadata.title` from the folder listing. `metadata.description`
+is always `null`: it was only on the deck page. `metadata.commanderNames` lists the cards marked as
+commanders, including multiple commanders when present.
+
+A deck that fails (for example a `403`) is logged and skipped; its previous backup stays on disk and
+the other decks are still backed up. With `MODE=once` the process then exits with code 1.
 
 Files are rewritten only when their remote content changes, which keeps NAS snapshots and Git
 histories quiet. `catalog.json` lists decks currently discovered in the configured folder;

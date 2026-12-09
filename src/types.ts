@@ -20,20 +20,23 @@ export interface Card {
     name: string;
     printing: string | null;
     foil: boolean;
-    alter: boolean;
+    /** Not available from TappedOut's API: always null since schema version 2. */
+    alter: boolean | null;
     signed: boolean;
     condition: string | null;
     language: string | null;
     commander: boolean;
-    proxy: boolean;
-    /** All values exactly as returned by TappedOut, including future columns. */
+    /** Not available from TappedOut's API: always null since schema version 2. */
+    proxy: boolean | null;
+    /** The card's fields as returned by TappedOut (minus its list of all printings). */
     raw: Record<string, string>;
 }
 
 export interface DeckBackup {
-    schemaVersion: 1;
+    schemaVersion: 2;
     sourceUrl: string;
-    csvUrl: string;
+    /** TappedOut API URL the cards were read from. */
+    dataUrl: string;
     slug: string;
     backedUpAt: string;
     metadata: DeckMetadata;
@@ -41,7 +44,7 @@ export interface DeckBackup {
 }
 
 export interface DeckMetadata {
-    /** Deck name and description published on its TappedOut page. */
+    /** Deck name as listed in its folder; description is not available from the API. */
     title: string | null;
     description: string | null;
     /** Card names marked as commanders by TappedOut; empty when the deck has none. */

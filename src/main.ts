@@ -5,17 +5,18 @@ import { loadConfig } from "./config.ts";
 const config = loadConfig();
 const once = Deno.args.includes("--once") || Deno.env.get("MODE")?.toLowerCase() === "once";
 
-async function execute(): Promise<void> {
+async function execute(): Promise<number> {
     const started = Date.now();
     const result = await runBackup(config);
     console.log(
         `[backup] Complete: ${result.discovered} decks, ${result.changed} changed, ` +
-            `${result.unchanged} unchanged (${Date.now() - started} ms)`,
+            `${result.unchanged} unchanged, ${result.failed} failed (${Date.now() - started} ms)`,
     );
+    return result.failed;
 }
 
 if (once) {
-    await execute();
+    if (await execute() > 0) Deno.exitCode = 1;
 } else {
     console.log(
         `[scheduler] Schedule "${config.cronSchedule}" in ${config.timezone}; ` +
@@ -23,7 +24,12 @@ if (once) {
     );
 
     if (config.runOnStart) {
-        await execute();
+        // A failed start-up run must not exit the process: the schedule keeps running.
+        try {
+            await execute();
+        } catch (error) {
+            console.error("[backup] Start-up run failed:", error);
+        }
     }
 
     const job = new Cron(
@@ -34,7 +40,9 @@ if (once) {
                 console.warn("[backup] Previous run is active; skipping overlapping run"),
             timezone: config.timezone,
         },
-        execute,
+        async () => {
+            await execute();
+        },
     );
     console.log(`[scheduler] Next run: ${job.nextRun()?.toISOString() ?? "none"}`);
 }

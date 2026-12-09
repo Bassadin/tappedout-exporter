@@ -1,4 +1,4 @@
-import { assertEquals, assertMatch } from "jsr:@std/assert@1.0.14";
+import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.14";
 import { RequestPacer, TappedOutClient } from "../src/tappedout.ts";
 import type { Config } from "../src/types.ts";
 
@@ -41,7 +41,10 @@ Deno.test("discoverDecks follows TappedOut folder API pagination", async () => {
         }
         if (url.pathname === "/api/folder/7/detail/") {
             return new Response(JSON.stringify({
-                folder: { decks: [{ url: "/mtg-decks/alpha/" }], nextDecksIndex: 25 },
+                folder: {
+                    decks: [{ url: "/mtg-decks/alpha/", name: "Alpha Deck" }],
+                    nextDecksIndex: 25,
+                },
             }));
         }
         return new Response(JSON.stringify({
@@ -52,7 +55,10 @@ Deno.test("discoverDecks follows TappedOut folder API pagination", async () => {
         const client = new TappedOutClient(config);
         assertEquals(
             await client.discoverDecks("https://tappedout.net/mtg-deck-folders/example/"),
-            ["https://tappedout.net/mtg-decks/alpha/", "https://tappedout.net/mtg-decks/beta/"],
+            [
+                { url: "https://tappedout.net/mtg-decks/alpha/", title: "Alpha Deck" },
+                { url: "https://tappedout.net/mtg-decks/beta/", title: null },
+            ],
         );
     });
     assertEquals(requested, [
@@ -62,31 +68,62 @@ Deno.test("discoverDecks follows TappedOut folder API pagination", async () => {
     ]);
 });
 
-Deno.test("downloadDeck collects page metadata and commander names", async () => {
+Deno.test("downloadDeck reads the board API and follows its pagination", async () => {
+    const requested: string[] = [];
     await withFetch((url) => {
-        if (url.searchParams.get("fmt") === "csv") {
-            return new Response([
-                "Board,Qty,Name,Printing,Foil,Alter,Signed,Condition,Language,Commander,Proxy",
-                "main,1,Commander One,,,,,,,True,",
-                "main,1,Commander Two,,,,,,,True,",
-            ].join("\r\n"));
+        requested.push(`${url.pathname}${url.search}`);
+        if (url.searchParams.get("page") === "2") {
+            return new Response(JSON.stringify({
+                results: [{ name: "Island", b: "main", qty: 30, alteration: "" }],
+                next: null,
+            }));
         }
-        return new Response(`
-      <meta property="og:title" content="MTG Deck: Partner Deck">
-      <meta property="og:description" content="Two commanders">
-    `);
+        return new Response(JSON.stringify({
+            results: [
+                { name: "Commander One", b: "main", qty: 1, cmdr: true, alteration: "f" },
+                { name: "Commander Two", b: "main", qty: 1, cmdr: true, printings: [{}] },
+            ],
+            next: "https://tappedout.net/api/collection:deck/partner-deck/board/?page=2",
+        }));
     }, async () => {
         const downloaded = await new TappedOutClient(config).downloadDeck(
             "https://tappedout.net/mtg-decks/partner-deck/",
         );
-        assertEquals(downloaded.metadata, {
-            title: "Partner Deck",
-            description: "Two commanders",
-            commanderNames: ["Commander One", "Commander Two"],
-        });
-        assertEquals(downloaded.csv.includes("\r\n"), false);
-        assertMatch(downloaded.csvUrl, /\?fmt=csv&cb=\d+$/);
+        assertEquals(downloaded.cards.map((card) => [card.name, card.quantity]), [
+            ["Commander One", 1],
+            ["Commander Two", 1],
+            ["Island", 30],
+        ]);
+        assertEquals(downloaded.cards[0].foil, true);
+        assertEquals(downloaded.cards[1].raw.printings, undefined);
+        assertEquals(
+            downloaded.dataUrl,
+            "https://tappedout.net/api/collection:deck/partner-deck/board/",
+        );
+        assertEquals(downloaded.csv.split("\n")[1], "main,1,Commander One,,True,,,,,True,");
     });
+    assertEquals(requested, [
+        "/api/collection:deck/partner-deck/board/",
+        "/api/collection:deck/partner-deck/board/?page=2",
+    ]);
+});
+
+Deno.test("a 403 is not retried", async () => {
+    let calls = 0;
+    await withFetch(() => {
+        calls++;
+        return new Response("blocked", { status: 403, statusText: "Forbidden" });
+    }, async () => {
+        await assertRejects(
+            () =>
+                new TappedOutClient({ ...config, maxRetries: 3 }).downloadDeck(
+                    "https://tappedout.net/mtg-decks/blocked/",
+                ),
+            Error,
+            "403 Forbidden",
+        );
+    });
+    assertEquals(calls, 1);
 });
 
 Deno.test("RequestPacer spaces concurrent request starts", async () => {
