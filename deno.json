@@ -1,5 +1,5 @@
 {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "tasks": {
         "start": "deno run --allow-env --allow-net=tappedout.net --allow-read --allow-write src/main.ts",
         "once": "deno run --allow-env --allow-net=tappedout.net --allow-read --allow-write src/main.ts --once",
