@@ -85,3 +85,50 @@ Deno.test("cardFromBoardEntry leaves TappedOut's default printing out", () => {
     const card = cardFromBoardEntry({ name: "Island", b: "main", qty: 5, tla: "UNF" }, 0);
     assertEquals(card.printing, null);
 });
+
+// Shortened from real board API responses.
+const snippet = (after: string, price = "0.51") =>
+    `\n<span class="card"><a class="card-link" data-name="Access Tunnel" ` +
+    `data-tcg-price="${price}" data-tla="TDC"\n    >Access Tunnel</a>${after}</span>\n`;
+const foilIcon = '<img alt="foil" class="card-icon" src="//s.tappedout.net/foil-icon.jpg" />';
+const gameChanger = '<span class="gamechanger-badge badge alert-info">GC</span>';
+
+Deno.test("cardFromBoardEntry reads the proxy mark from the card's HTML snippet", () => {
+    const proxy = (value: unknown) =>
+        cardFromBoardEntry({ name: "Access Tunnel", b: "main", qty: 1, snippet: value }, 0).proxy;
+    assertEquals(proxy(snippet("<strong>&nbsp;P</strong>")), true);
+    assertEquals(proxy(snippet(`${foilIcon}<strong>&nbsp;P</strong>${gameChanger}`)), true);
+    // Double-faced cards have a second link, to the back face, after the mark.
+    const flip = '</span><span class="card">&nbsp;<a href="/mtg-card/x/"><sup>Flip</sup></a>';
+    assertEquals(proxy(snippet(`<strong>&nbsp;P</strong>${flip}`)), true);
+    assertEquals(proxy(snippet(flip)), false);
+    assertEquals(proxy(snippet("")), false);
+    assertEquals(proxy(snippet(foilIcon + gameChanger)), false);
+    assertEquals(proxy(snippet("<strong>&nbsp;*f-pre*</strong>")), false);
+    // Unknown, not "no proxy", when TappedOut sends no usable snippet.
+    assertEquals(proxy(undefined), null);
+    assertEquals(proxy("<b>Access Tunnel</b>"), null);
+});
+
+Deno.test("cardFromBoardEntry ignores price and default printing changes", () => {
+    const card = (price: string, set: string, fixed: boolean) =>
+        cardFromBoardEntry({
+            name: "Access Tunnel",
+            slug: "access-tunnel",
+            b: "main",
+            qty: 1,
+            tla: fixed ? "TDC" : set,
+            fixed_tla: fixed,
+            image: fixed ? "TDC.png" : `${set}.png`,
+            rarity: fixed || set === "TDC" ? "uncommon" : "rare",
+            cannonical_set: set,
+            tcg_avg_price: Number(price),
+            snippet: snippet("", price),
+        }, 0);
+    assertEquals(card("0.51", "TDC", false), card("0.62", "MSC", false));
+    assertEquals(card("0.51", "TDC", true), card("0.62", "MSC", true));
+    assertEquals(JSON.stringify(card("0.51", "TDC", true)).includes("0.51"), false);
+    // A printing the owner picked is kept.
+    assertEquals(card("0.51", "TDC", true).raw.tla, "TDC");
+    assertEquals(card("0.51", "TDC", true).raw.image, "TDC.png");
+});

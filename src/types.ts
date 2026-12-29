@@ -26,9 +26,9 @@ export interface Card {
     condition: string | null;
     language: string | null;
     commander: boolean;
-    /** Not available from TappedOut's API: always null since schema version 2. */
+    /** Read from the card's HTML in TappedOut's API; null when that HTML is missing. */
     proxy: boolean | null;
-    /** The card's fields as returned by TappedOut (minus its list of all printings). */
+    /** The card's fields as returned by TappedOut, minus prices and other volatile ones. */
     raw: Record<string, string>;
 }
 

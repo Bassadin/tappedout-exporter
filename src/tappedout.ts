@@ -61,7 +61,7 @@ export function deckSlug(input: string): string {
 
 /**
  * TappedOut's own JSON endpoint for a deck's card list. Unlike the deck page and its
- * `?fmt=csv` export, it is not behind Cloudflare's bot challenge. It has no proxy or
+ * `?fmt=csv` export, it is not behind Cloudflare's bot challenge. It has no
  * altered-art state, though.
  */
 export function boardUrl(input: string): string {
@@ -88,8 +88,31 @@ export function extractDeckUrls(html: string): string[] {
 export type BoardEntry = Record<string, unknown>;
 
 /**
- * Turn one board API entry into a card. Proxy and altered-art state are not in the
- * API, so they are `null` (unknown) rather than `false`.
+ * TappedOut has no proxy field in its API, but the HTML it sends for each card shows a
+ * proxy as `<strong>&nbsp;P</strong>` after the card name. Returns `null` (unknown) when
+ * there is no such HTML to read.
+ */
+function proxyFromSnippet(snippet: unknown): boolean | null {
+    if (typeof snippet !== "string" || !snippet.includes("</a>")) return null;
+    return /<strong>(?:&nbsp;|\s)*P(?:&nbsp;|\s)*<\/strong>/.test(snippet);
+}
+
+/**
+ * Whether a field says nothing about the owner's deck and is left out of `raw`: these
+ * change on TappedOut's side and would make decks look changed on almost every run.
+ */
+function isVolatileField(key: string, printingPicked: boolean): boolean {
+    // `printings` lists every printing and makes up most of the ~2 MB per deck. `snippet`
+    // is HTML that repeats the other fields and the market prices.
+    if (key === "printings" || key === "snippet" || /price|_tix$/.test(key)) return true;
+    // TappedOut's default printing moves when a card is reprinted.
+    if (key === "cannonical_set") return true;
+    return !printingPicked && ["tla", "image", "rarity"].includes(key);
+}
+
+/**
+ * Turn one board API entry into a card. Altered-art state is not in the API, so it is
+ * `null` (unknown) rather than `false`.
  */
 export function cardFromBoardEntry(entry: BoardEntry, index: number): Card {
     const name = entry.name;
@@ -109,12 +132,11 @@ export function cardFromBoardEntry(entry: BoardEntry, index: number): Card {
         typeof value === "string" && value !== "" ? value : null;
     const alteration = typeof entry.alteration === "string" ? entry.alteration : "";
 
-    // Keep everything TappedOut sent except the per-card list of every printing, which
-    // makes up most of the ~2 MB per deck, and market prices, which change daily and
-    // would make every deck look changed on every run.
+    const printingPicked = entry.fixed_tla === true;
+
     const raw: Record<string, string> = {};
     for (const [key, value] of Object.entries(entry)) {
-        if (key === "printings" || /price|_tix$/.test(key) || value === undefined) continue;
+        if (value === undefined || isVolatileField(key, printingPicked)) continue;
         raw[key] = typeof value === "string" ? value : JSON.stringify(value);
     }
 
@@ -124,14 +146,14 @@ export function cardFromBoardEntry(entry: BoardEntry, index: number): Card {
         name,
         // `tla` is always filled (TappedOut's default printing); `fixed_tla` marks a
         // printing the deck owner picked, which is what the CSV export's column held.
-        printing: entry.fixed_tla === true ? text(entry.tla) : null,
+        printing: printingPicked ? text(entry.tla) : null,
         foil: alteration.includes("f"),
         alter: null,
         signed: entry.signed === true,
         condition: null,
         language: text(entry.language),
         commander: entry.cmdr === true,
-        proxy: null,
+        proxy: proxyFromSnippet(entry.snippet),
         raw,
     };
 }

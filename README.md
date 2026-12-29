@@ -6,14 +6,17 @@ normalized JSON, with:
 
 - board and quantity
 - card name and the printing you picked
-- foil and signed state
+- foil, signed and proxy state
 - language
 - commander state
 - the other card fields TappedOut sends (under `raw`)
 
-**Not included: proxy and altered-art state, and condition.** TappedOut's deck pages and their CSV
-export (`?fmt=csv`) are behind a Cloudflare bot challenge since 2026, and the deck API has no such
-fields. Those columns stay empty in `deck.csv` and are `null` in `deck.json`.
+**Not included: altered-art state and condition.** TappedOut's deck pages and their CSV export
+(`?fmt=csv`) are behind a Cloudflare bot challenge since 2026, and the deck API has no such fields.
+Those columns stay empty in `deck.csv` and are `null` in `deck.json`.
+
+The deck API has no proxy field either, but the HTML it sends for each card marks proxies with a
+"P", which the exporter reads. If TappedOut stops sending that HTML, `proxy` becomes `null`.
 
 The tool never deletes an old deck directory. If a deck disappears from the folder, its last backup
 remains on disk.
@@ -124,13 +127,16 @@ deno task --env-file=.env start
 
 The source endpoint is `/api/collection:deck/<slug>/board/` (paginated through `next`). `deck.csv`
 is written in TappedOut's CSV export layout. `deck.json` (schema version 2) provides typed booleans
-and quantities, `raw` with the card's API fields (without its list of all printings and without
-daily-changing market prices), and `metadata.title` from the folder listing. `metadata.description`
-is always `null`: it was only on the deck page. `metadata.commanderNames` lists the cards marked as
-commanders, including multiple commanders when present.
+and quantities, `raw` with the card's API fields, and `metadata.title` from the folder listing.
+`metadata.description` is always `null`: it was only on the deck page. `metadata.commanderNames`
+lists the cards marked as commanders, including multiple commanders when present.
 
 A deck that fails (for example a `403`) is logged and skipped; its previous backup stays on disk and
 the other decks are still backed up. With `MODE=once` the process then exits with code 1.
+
+`raw` leaves out what changes on TappedOut's side without a change to the deck: market prices, the
+HTML `snippet` that repeats them, the list of all printings, and the default printing (`tla`,
+`image`, `rarity`) of cards for which you did not pick one.
 
 Files are rewritten only when their remote content changes, which keeps NAS snapshots and Git
 histories quiet. `catalog.json` lists decks currently discovered in the configured folder;
