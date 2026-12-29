@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/Bassadin/tappedout-exporter/compare/v1.0.0...v1.1.0) (2026-12-29)
+
+
+### Features
+
+* back up proxy state and ignore market price changes ([c083325](https://github.com/Bassadin/tappedout-exporter/commit/c08332550918d6772d1d8dbffad16749b5b67aaf))
+
 ## [1.0.0](https://github.com/Bassadin/tappedout-exporter/compare/v0.2.1...v1.0.0) (2026-12-09)
 
 
